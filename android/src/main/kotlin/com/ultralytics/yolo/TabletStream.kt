@@ -24,19 +24,25 @@ import java.util.concurrent.atomic.AtomicReference
  * Only the newest frame is sent, so a slow link drops frames instead of building latency.
  *
  * Wire format, big-endian:
- *  server → client, per frame: int MAGIC ("PCM2"), int jpegLength, float zoom, float minZoom, float maxZoom,
- *    float inferenceMs, int keypointCount (0 = no person), keypointCount × (float x, float y, float conf) with x/y
- *    normalized to the upright JPEG, then the JPEG bytes.
- *  client → server: float zoom requests (effective zoom, as shown by the YOLOView zoom indicator).
+ *  server → client, per frame, video mode: int MAGIC ("PCM2"), int jpegLength, float zoom, float minZoom,
+ *    float maxZoom, float inferenceMs, int keypointCount (0 = no person), keypointCount × (float x, float y,
+ *    float conf) with x/y normalized to the upright frame, then the JPEG bytes.
+ *  pose-only mode (no image is encoded): int MAGIC_POSE_ONLY ("PCM3"), float zoom, float minZoom, float maxZoom,
+ *    float inferenceMs, int frameWidth, int frameHeight (upright), int keypointCount, keypoints as above.
+ *  client → server: floats. > 0 is a zoom request (effective zoom, as shown by the YOLOView zoom indicator);
+ *    [CMD_POSE_ONLY] / [CMD_VIDEO] switch the mode.
  */
 internal class TabletStream(context: Context, private val onZoom: (Float) -> Unit) {
-    private class Frame(val jpeg: ByteArray, val keypoints: FloatArray, val inferMs: Float, val zoom: FloatArray)
+    private class Frame(
+        val jpeg: ByteArray?, val width: Int, val height: Int, val keypoints: FloatArray, val inferMs: Float, val zoom: FloatArray
+    )
 
     private val latest = AtomicReference<Frame?>(null)
     private val lock = Object()
     private val jpeg = ByteArrayOutputStream(64 * 1024)
     @Volatile private var running = true
     @Volatile private var client: Socket? = null
+    @Volatile private var poseOnly = false
     private var server: ServerSocket? = null
     private val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val nsdListener = object : NsdManager.RegistrationListener {
@@ -55,11 +61,17 @@ internal class TabletStream(context: Context, private val onZoom: (Float) -> Uni
 
     /** Called from the analysis thread after inference; [frame] is the sensor-oriented camera bitmap. */
     fun offer(frame: Bitmap, rotationDegrees: Int, result: YOLOResult, zoom: Float, minZoom: Float, maxZoom: Float) {
-        val upright = if (rotationDegrees == 0) frame else Bitmap.createBitmap(
-            frame, 0, 0, frame.width, frame.height, Matrix().apply { postRotate(rotationDegrees.toFloat()) }, false
-        )
-        jpeg.reset()
-        upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
+        val rotated = rotationDegrees % 180 != 0
+        val width = if (rotated) frame.height else frame.width
+        val height = if (rotated) frame.width else frame.height
+        val image = if (poseOnly) null else {
+            val upright = if (rotationDegrees == 0) frame else Bitmap.createBitmap(
+                frame, 0, 0, frame.width, frame.height, Matrix().apply { postRotate(rotationDegrees.toFloat()) }, false
+            )
+            jpeg.reset()
+            upright.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
+            jpeg.toByteArray()
+        }
         // Single person: the most confident detection.
         val best = result.boxes.indices.maxByOrNull { result.boxes[it].conf }
         val person = best?.let { result.keypointsList.getOrNull(it) }
@@ -69,7 +81,7 @@ internal class TabletStream(context: Context, private val onZoom: (Float) -> Uni
             keypoints[3 * i + 1] = y
             keypoints[3 * i + 2] = person.conf[i]
         }
-        latest.set(Frame(jpeg.toByteArray(), keypoints, result.inferenceMs.toFloat(), floatArrayOf(zoom, minZoom, maxZoom)))
+        latest.set(Frame(image, width, height, keypoints, result.inferenceMs.toFloat(), floatArrayOf(zoom, minZoom, maxZoom)))
         synchronized(lock) { lock.notifyAll() }
     }
 
@@ -99,11 +111,18 @@ internal class TabletStream(context: Context, private val onZoom: (Float) -> Uni
             c.tcpNoDelay = true
             client?.let { runCatching { it.close() } }
             client = c
+            poseOnly = false // each viewer starts in video mode and asks for pose-only itself
             Log.i(TAG, "viewer connected: ${c.inetAddress.hostAddress}")
             Thread({
                 runCatching {
                     val input = DataInputStream(c.getInputStream())
-                    while (true) onZoom(input.readFloat())
+                    while (true) {
+                        when (val value = input.readFloat()) {
+                            CMD_POSE_ONLY -> poseOnly = true
+                            CMD_VIDEO -> poseOnly = false
+                            else -> if (value > 0f) onZoom(value)
+                        }
+                    }
                 }
                 if (client === c) client = null
             }, "tablet-stream-reader").start()
@@ -126,13 +145,22 @@ internal class TabletStream(context: Context, private val onZoom: (Float) -> Uni
             }
             runCatching {
                 out!!.run {
-                    writeInt(MAGIC)
-                    writeInt(frame.jpeg.size)
+                    val jpeg = frame.jpeg
+                    if (jpeg != null) {
+                        writeInt(MAGIC)
+                        writeInt(jpeg.size)
+                    } else {
+                        writeInt(MAGIC_POSE_ONLY)
+                    }
                     frame.zoom.forEach(::writeFloat)
                     writeFloat(frame.inferMs)
+                    if (jpeg == null) {
+                        writeInt(frame.width)
+                        writeInt(frame.height)
+                    }
                     writeInt(frame.keypoints.size / 3)
                     frame.keypoints.forEach(::writeFloat)
-                    write(frame.jpeg)
+                    jpeg?.let(::write)
                     flush()
                 }
             }.onFailure {
@@ -147,6 +175,9 @@ internal class TabletStream(context: Context, private val onZoom: (Float) -> Uni
         const val PORT = 47210
         const val SERVICE_TYPE = "_posecam._tcp."
         const val MAGIC = 0x50434D32 // "PCM2"
+        const val MAGIC_POSE_ONLY = 0x50434D33 // "PCM3"
+        const val CMD_POSE_ONLY = -1f
+        const val CMD_VIDEO = -2f
         private const val JPEG_QUALITY = 80
     }
 }
