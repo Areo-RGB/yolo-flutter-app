@@ -204,6 +204,9 @@ class YOLOView @JvmOverloads constructor(
     private var maxZoomRatio = 10.0f
     var onZoomChanged: ((Float) -> Unit)? = null
 
+    // Pose frames + keypoints streamed to a tablet viewer; started on the first pose frame, closed in stop().
+    private var tabletStream: TabletStream? = null
+
     // Multi-lens enumeration / selection
     private var cachedLenses: List<LensInfo> = emptyList()
     private var selectedLensZoomFactor: Double? = null
@@ -1475,6 +1478,20 @@ class YOLOView @JvmOverloads constructor(
                 
                 inferenceResult = resultWithOriginalImage
 
+                if (task == YOLOTask.POSE) {
+                    val stream = tabletStream ?: TabletStream(context) { zoom -> post { setZoomLevel(zoom) } }
+                        .also { tabletStream = it }
+                    if (stream.hasViewer) {
+                        val lensFactor = (selectedLensZoomFactor ?: 1.0).toFloat()
+                        // Effective zoom range: the widest lens (e.g. 0.5x ultra-wide) up to the current lens' max.
+                        val minZoom = cachedLenses.minOfOrNull { it.zoomFactor }?.toFloat() ?: (minZoomRatio * lensFactor)
+                        stream.offer(
+                            bitmap, rotationDegrees, result,
+                            currentZoomRatio * lensFactor, minZoom, maxZoomRatio * lensFactor
+                        )
+                    }
+                }
+
                 // Log
                 
                 // Callback
@@ -2266,6 +2283,8 @@ class YOLOView @JvmOverloads constructor(
         scanQRCode(null)
         // Set stopped flag first to prevent new frames from being processed
         isStopped = true
+        tabletStream?.close()
+        tabletStream = null
         // A full teardown is not an intentional pause; a later lifecycle restart should rebind normally.
         intentionallyPaused = false
 
