@@ -5,6 +5,11 @@
   <uses-permission android:name="android.permission.CAMERA" />
   <!-- TabletStream: serves pose frames to a viewer on the LAN / adb bridge -->
   <uses-permission android:name="android.permission.INTERNET" />
+  <!-- TabletStreamService: headless camera + pose with the screen off -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
   
   <uses-feature
       android:name="android.hardware.camera"
@@ -12,4 +17,11 @@
   <uses-feature
       android:name="android.hardware.camera.autofocus"
       android:required="false" />
+
+  <application>
+    <service
+        android:name="com.ultralytics.yolo.TabletStreamService"
+        android:exported="false"
+        android:foregroundServiceType="camera" />
+  </application>
 </manifest>

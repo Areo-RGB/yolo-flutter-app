@@ -12,6 +12,19 @@
         android:label="Ultralytics YOLO"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Headless pose streaming to the tablet (no preview; the phone screen can be off) -->
+        <activity
+            android:name="com.ultralytics.yolo.TabletStreamLauncher"
+            android:exported="true"
+            android:label="Pose → Tablet"
+            android:taskAffinity="com.ultralytics.yolo.tabletstream"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity
             android:name="com.ultralytics.yolo.MainActivity"
             android:exported="true"
